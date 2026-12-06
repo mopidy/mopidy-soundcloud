@@ -17,6 +17,7 @@ import requests
 from bs4 import BeautifulSoup
 from mopidy import httpclient
 from mopidy.models import Album, Artist, Track
+from requests import PreparedRequest, Response
 from requests.adapters import HTTPAdapter
 from requests.exceptions import HTTPError
 
@@ -44,7 +45,8 @@ def get_requests_session(proxy_config, user_agent, token, public=False):  # noqa
     full_user_agent = httpclient.format_user_agent(user_agent)
 
     session = requests.Session()
-    session.proxies.update({"http": proxy, "https": proxy})  # pyright: ignore[reportCallIssue, reportArgumentType]
+    if proxy is not None:
+        session.proxies.update({"http": proxy, "https": proxy})
     if not public:
         session.headers.update({"user-agent": full_user_agent})
         session.headers.update({"Authorization": f"OAuth {token}"})
@@ -132,15 +134,16 @@ class ThrottlingHttpAdapter(HTTPAdapter):
         self.hits = 0
         return False
 
-    def send(self, request, **kwargs):  # pyright: ignore[reportIncompatibleMethodOverride]
+    def send(self, request: PreparedRequest, *args: Any, **kwargs: Any) -> Response:
         if request.method == "HEAD" and self._is_too_many_requests():
             resp = requests.Response()
             resp.request = request
-            resp.url = request.url
+            if request.url is not None:
+                resp.url = request.url
             resp.status_code = 429
             resp.reason = "Client throttled to {self.rate:.1f} requests per second"
             return resp
-        return super().send(request, **kwargs)
+        return super().send(request, *args, **kwargs)
 
 
 class SoundCloudClient:
@@ -274,6 +277,7 @@ class SoundCloudClient:
         except Exception as e:  # noqa: BLE001
             if (
                 isinstance(e, HTTPError)
+                and e.response is not None
                 and e.response.status_code == HTTPStatus.UNAUTHORIZED
             ):
                 logger.error('Invalid "auth_token" used for SoundCloud authentication!')  # noqa: TRY400
@@ -281,11 +285,11 @@ class SoundCloudClient:
                 logger.error(f"SoundCloud API request failed: {e}")  # noqa: TRY400
         return {}
 
-    def sanitize_tracks(self, tracks) -> tuple[Track]:
+    def sanitize_tracks(self, tracks: Iterable[Track | None]) -> tuple[Track, ...]:
         return tuple(t for t in tracks if t is not None)
 
     @cache()
-    def parse_track(self, data, remote_url=False):  # noqa: C901, FBT002
+    def parse_track(self, data, remote_url=False):  # noqa: FBT002
         if not data:
             return None
         if not data.get("streamable"):
@@ -295,43 +299,37 @@ class SoundCloudClient:
             logger.debug(f"{data.get('title')} is not a track")
             return None
 
-        track_kwargs = {}
-        artist_kwargs = {}
-        album_kwargs = {}
+        name = None
+        artists = []
+        album = None
 
         if "title" in data:
             label_name = data.get("label_name")
             if not label_name:
                 label_name = data.get("user", {}).get("username", "Unknown label")
 
-            track_kwargs["name"] = data["title"]
-            artist_kwargs["name"] = label_name
-            album_kwargs["name"] = "SoundCloud"
-
-        if "date" in data:
-            track_kwargs["date"] = data["date"]
+            name = data["title"]
+            artists = [Artist(name=label_name)]
+            album = Album(name="SoundCloud")
 
         if remote_url:
             args = (data["sharing"], data["permalink_url"], data["stream_url"])
-            track_kwargs["uri"] = self.get_streamable_url(*args)
-            if track_kwargs["uri"] is None:
+            uri = self.get_streamable_url(*args)
+            if uri is None:
                 logger.info(f"{data.get('title')} can't be streamed from SoundCloud")
                 return None
         else:
-            track_kwargs["uri"] = (
-                f"soundcloud:song/{readable_url(data.get('title'))}.{data.get('id')}"
-            )
+            uri = f"soundcloud:song/{readable_url(data.get('title'))}.{data.get('id')}"
 
-        track_kwargs["length"] = int(data.get("duration", 0))
-        track_kwargs["comment"] = data.get("permalink_url", "")
-
-        if artist_kwargs:
-            track_kwargs["artists"] = [Artist(**artist_kwargs)]
-
-        if album_kwargs:
-            track_kwargs["album"] = Album(**album_kwargs)
-
-        return Track(**track_kwargs)
+        return Track(
+            uri=uri,
+            name=name,
+            artists=artists,
+            album=album,
+            date=data.get("date"),
+            length=int(data.get("duration", 0)),
+            comment=data.get("permalink_url", ""),
+        )
 
     def _update_public_client_id(self):
         """Gets a client id which can be used to stream publicly available tracks"""
