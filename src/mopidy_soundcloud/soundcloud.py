@@ -285,7 +285,7 @@ class SoundCloudClient:
                 logger.error(f"SoundCloud API request failed: {e}")  # noqa: TRY400
         return {}
 
-    def sanitize_tracks(self, tracks) -> tuple[Track]:
+    def sanitize_tracks(self, tracks: Iterable[Track | None]) -> tuple[Track, ...]:
         return tuple(t for t in tracks if t is not None)
 
     @cache()
