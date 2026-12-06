@@ -23,7 +23,6 @@ class SoundCloudBackend(pykka.ThreadingActor, backend.Backend):
         UriScheme("sc"),
     ]
 
-    @override
     def __init__(self, *, config: Config, audio: AudioProxy) -> None:
         super().__init__()
         self.config = config
