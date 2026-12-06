@@ -277,6 +277,7 @@ class SoundCloudClient:
         except Exception as e:  # noqa: BLE001
             if (
                 isinstance(e, HTTPError)
+                and e.response is not None
                 and e.response.status_code == HTTPStatus.UNAUTHORIZED
             ):
                 logger.error('Invalid "auth_token" used for SoundCloud authentication!')  # noqa: TRY400
