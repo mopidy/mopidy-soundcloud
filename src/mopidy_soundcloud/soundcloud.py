@@ -141,7 +141,7 @@ class ThrottlingHttpAdapter(HTTPAdapter):
             if request.url is not None:
                 resp.url = request.url
             resp.status_code = 429
-            resp.reason = "Client throttled to {self.rate:.1f} requests per second"
+            resp.reason = f"Client throttled to {self.rate:.1f} requests per second"
             return resp
         return super().send(request, *args, **kwargs)
 
