@@ -44,7 +44,8 @@ def get_requests_session(proxy_config, user_agent, token, public=False):  # noqa
     full_user_agent = httpclient.format_user_agent(user_agent)
 
     session = requests.Session()
-    session.proxies.update({"http": proxy, "https": proxy})  # pyright: ignore[reportCallIssue, reportArgumentType]
+    if proxy is not None:
+        session.proxies.update({"http": proxy, "https": proxy})
     if not public:
         session.headers.update({"user-agent": full_user_agent})
         session.headers.update({"Authorization": f"OAuth {token}"})
