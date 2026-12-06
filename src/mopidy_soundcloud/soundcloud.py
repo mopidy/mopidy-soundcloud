@@ -17,6 +17,7 @@ import requests
 from bs4 import BeautifulSoup
 from mopidy import httpclient
 from mopidy.models import Album, Artist, Track
+from requests import PreparedRequest, Response
 from requests.adapters import HTTPAdapter
 from requests.exceptions import HTTPError
 
@@ -133,15 +134,16 @@ class ThrottlingHttpAdapter(HTTPAdapter):
         self.hits = 0
         return False
 
-    def send(self, request, **kwargs):  # pyright: ignore[reportIncompatibleMethodOverride]
+    def send(self, request: PreparedRequest, *args: Any, **kwargs: Any) -> Response:
         if request.method == "HEAD" and self._is_too_many_requests():
             resp = requests.Response()
             resp.request = request
-            resp.url = request.url
+            if request.url is not None:
+                resp.url = request.url
             resp.status_code = 429
             resp.reason = "Client throttled to {self.rate:.1f} requests per second"
             return resp
-        return super().send(request, **kwargs)
+        return super().send(request, *args, **kwargs)
 
 
 class SoundCloudClient:
