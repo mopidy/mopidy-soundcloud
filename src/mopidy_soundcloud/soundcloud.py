@@ -289,7 +289,7 @@ class SoundCloudClient:
         return tuple(t for t in tracks if t is not None)
 
     @cache()
-    def parse_track(self, data, remote_url=False):  # noqa: C901, FBT002
+    def parse_track(self, data, remote_url=False):  # noqa: FBT002
         if not data:
             return None
         if not data.get("streamable"):
@@ -299,43 +299,37 @@ class SoundCloudClient:
             logger.debug(f"{data.get('title')} is not a track")
             return None
 
-        track_kwargs = {}
-        artist_kwargs = {}
-        album_kwargs = {}
+        name = None
+        artists = []
+        album = None
 
         if "title" in data:
             label_name = data.get("label_name")
             if not label_name:
                 label_name = data.get("user", {}).get("username", "Unknown label")
 
-            track_kwargs["name"] = data["title"]
-            artist_kwargs["name"] = label_name
-            album_kwargs["name"] = "SoundCloud"
-
-        if "date" in data:
-            track_kwargs["date"] = data["date"]
+            name = data["title"]
+            artists = [Artist(name=label_name)]
+            album = Album(name="SoundCloud")
 
         if remote_url:
             args = (data["sharing"], data["permalink_url"], data["stream_url"])
-            track_kwargs["uri"] = self.get_streamable_url(*args)
-            if track_kwargs["uri"] is None:
+            uri = self.get_streamable_url(*args)
+            if uri is None:
                 logger.info(f"{data.get('title')} can't be streamed from SoundCloud")
                 return None
         else:
-            track_kwargs["uri"] = (
-                f"soundcloud:song/{readable_url(data.get('title'))}.{data.get('id')}"
-            )
+            uri = f"soundcloud:song/{readable_url(data.get('title'))}.{data.get('id')}"
 
-        track_kwargs["length"] = int(data.get("duration", 0))
-        track_kwargs["comment"] = data.get("permalink_url", "")
-
-        if artist_kwargs:
-            track_kwargs["artists"] = [Artist(**artist_kwargs)]
-
-        if album_kwargs:
-            track_kwargs["album"] = Album(**album_kwargs)
-
-        return Track(**track_kwargs)
+        return Track(
+            uri=uri,
+            name=name,
+            artists=artists,
+            album=album,
+            date=data.get("date"),
+            length=int(data.get("duration", 0)),
+            comment=data.get("permalink_url", ""),
+        )
 
     def _update_public_client_id(self):
         """Gets a client id which can be used to stream publicly available tracks"""
