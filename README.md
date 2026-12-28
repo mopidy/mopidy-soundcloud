@@ -136,6 +136,6 @@ build and publish the release to
 
 ## Credits
 
-- Original author: [Janez Troha](https://github.com/mopidy)
+- Original author: [Janez Troha](https://github.com/dz0ny)
 - Current maintainer: [Mopidy core developers](https://docs.mopidy.com/latest/about/maintainers/)
 - [Contributors](https://github.com/mopidy/mopidy-soundcloud/graphs/contributors)
