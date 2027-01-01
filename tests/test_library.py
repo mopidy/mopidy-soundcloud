@@ -18,7 +18,7 @@ class ApiTest(unittest.TestCase):
         config["auth_token"] = "1-35204-61921957-55796ebef403996"  # noqa: S105
         # using this user http://maildrop.cc/inbox/mopidytestuser
         self.backend = actor.SoundCloudBackend.start(
-            config={"soundcloud": config, "proxy": {}}, audio=None
+            config={"soundcloud": config, "proxy": {}}
         ).proxy()
         self.library = SoundCloudLibraryProvider(backend=self.backend)
 
