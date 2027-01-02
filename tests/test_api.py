@@ -25,6 +25,10 @@ my_vcr = vcr.VCR(
 )
 
 
+def mock_client(handler):
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
 class ApiTest(unittest.TestCase):
     @my_vcr.use_cassette("sc-login.yaml")
     def setUp(self):
@@ -40,6 +44,61 @@ class ApiTest(unittest.TestCase):
     def test_public_client_no_token(self):
         token_key = "authorization"  # noqa: S105
         assert token_key not in self.api.public_stream_client.headers
+
+    def test_get_logs_http_error(self):
+        for handler in (
+            lambda _: httpx.Response(500),
+            mock.Mock(side_effect=httpx.ReadTimeout("Kaboom")),
+        ):
+            self.api.http_client = mock_client(handler)
+            with self.assertLogs("mopidy_soundcloud", "ERROR") as logs:
+                assert self.api._get("me") == {}
+            assert "SoundCloud API request failed" in logs.output[0]
+
+    def test_get_logs_invalid_json(self):
+        self.api.http_client = mock_client(lambda _: httpx.Response(200, text="<html>"))
+
+        with self.assertLogs("mopidy_soundcloud", "ERROR") as logs:
+            assert self.api._get("me") == {}
+
+        assert "SoundCloud API returned invalid JSON" in logs.output[0]
+
+    def test_public_stream_url(self):
+        self.api.public_stream_client = mock_client(
+            lambda _: httpx.Response(200, json={"url": "https://example.com/a.mp3"})
+        )
+
+        url = self.api._get_public_stream_url("https://example.com/stream/progressive")
+
+        assert url == "https://example.com/a.mp3"
+
+    def test_failed_public_stream_falls_back_to_api(self):
+        page_url = "https://soundcloud.com/a/b"
+        progressive_url = "https://example.com/stream/progressive"
+        self.api.public_client_id = "abc"
+        self.api.http_client = mock_client(
+            lambda _: httpx.Response(302, headers={"Location": "https://example.com/b"})
+        )
+        for response in (
+            httpx.ReadTimeout("Kaboom"),
+            httpx.Response(500),
+            httpx.Response(200, text="<html>"),
+            httpx.Response(200, json={}),
+        ):
+            self.api.public_stream_client = mock_client(
+                mock.Mock(
+                    side_effect=[
+                        httpx.Response(200, text=f'"{progressive_url}"'),
+                        response,
+                    ]
+                )
+            )
+            # The cache key includes the stream URL.
+            stream_url = f"https://api.soundcloud.com/tracks/{id(response)}/stream"
+
+            url = self.api.get_streamable_url("public", page_url, stream_url)
+
+            assert url == "https://example.com/b"
 
     def test_close_closes_both_clients(self):
         self.api.close()

@@ -274,8 +274,7 @@ class SoundCloudClient:
             res = self.http_client.get(url, params=params)
             logger.debug(f"Requested {res.url}")
             res.raise_for_status()
-            return res.json()
-        except Exception as e:  # noqa: BLE001
+        except httpx.HTTPError as e:
             if (
                 isinstance(e, httpx.HTTPStatusError)
                 and e.response.status_code == HTTPStatus.UNAUTHORIZED
@@ -283,7 +282,13 @@ class SoundCloudClient:
                 logger.error('Invalid "auth_token" used for SoundCloud authentication!')  # noqa: TRY400
             else:
                 logger.error(f"SoundCloud API request failed: {e}")  # noqa: TRY400
-        return {}
+            return {}
+
+        try:
+            return res.json()
+        except ValueError as e:
+            logger.error(f"SoundCloud API returned invalid JSON: {e}")  # noqa: TRY400
+            return {}
 
     def sanitize_tracks(self, tracks: Iterable[Track | None]) -> tuple[Track, ...]:
         return tuple(t for t in tracks if t is not None)
@@ -356,6 +361,23 @@ class SoundCloudClient:
         params = {"client_id": self.public_client_id}
         return self.public_stream_client.get(progr_stream, params=params)
 
+    def _get_public_stream_url(self, progr_stream):
+        try:
+            stream = self._get_public_stream(progr_stream)
+            if stream.status_code in [401, 403, 429]:
+                self._update_public_client_id()  # refresh public client id once
+                stream = self._get_public_stream(progr_stream)
+            stream.raise_for_status()
+        except httpx.HTTPError as e:
+            logger.debug(f"Public stream request failed: {e}")
+            return None
+
+        try:
+            return stream.json()["url"]
+        except (ValueError, KeyError, TypeError) as e:
+            logger.debug(f"Public stream response has no stream URL: {e!r}")
+            return None
+
     @staticmethod
     def parse_fail_reason(reason):
         return "" if reason == "Unknown" else f"({reason})"
@@ -379,22 +401,13 @@ class SoundCloudClient:
                     break
 
             if progressive_urls.get("stream"):
-                stream = self._get_public_stream(progressive_urls["stream"])
-                if stream.status_code in [401, 403, 429]:
-                    self._update_public_client_id()  # refresh public client id once
-                    stream = self._get_public_stream(progressive_urls["stream"])
-
-                try:
-                    return stream.json()["url"]
-                except Exception as e:  # noqa: BLE001
-                    logger.info(
-                        "Streaming of public song using public client id failed, "
-                        "trying with standard app client id.."
-                    )
-                    logger.debug(
-                        f"Caught public client id stream fail:\n{e!s}"
-                        f"\n{self.parse_fail_reason(stream.reason_phrase)}"
-                    )
+                public_url = self._get_public_stream_url(progressive_urls["stream"])
+                if public_url is not None:
+                    return public_url
+                logger.info(
+                    "Streaming of public song using public client id failed, "
+                    "trying with standard app client id.."
+                )
 
         # ~quickly yields rate limit errors
         req = self.http_client.head(stream_url, follow_redirects=False)
