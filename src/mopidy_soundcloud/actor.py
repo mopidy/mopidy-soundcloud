@@ -11,7 +11,6 @@ from mopidy_soundcloud.library import SoundCloudLibraryProvider
 from mopidy_soundcloud.soundcloud import SoundCloudClient
 
 if TYPE_CHECKING:
-    from mopidy.audio import AudioProxy
     from mopidy.config import Config
 
 logger = logging.getLogger(__name__)
@@ -23,12 +22,12 @@ class SoundCloudBackend(pykka.ThreadingActor, backend.Backend):
         UriScheme("sc"),
     ]
 
-    def __init__(self, *, config: Config, audio: AudioProxy) -> None:
+    def __init__(self, *, config: Config) -> None:
         super().__init__()
         self.config = config
         self.remote = SoundCloudClient(config)
         self.library = SoundCloudLibraryProvider(backend=self)
-        self.playback = SoundCloudPlaybackProvider(audio=audio, backend=self)
+        self.playback = SoundCloudPlaybackProvider(backend=self)
 
     @override
     def on_start(self) -> None:
