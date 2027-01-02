@@ -9,6 +9,7 @@ import unicodedata
 from collections.abc import Callable, Iterable
 from contextlib import closing
 from http import HTTPStatus
+from importlib.metadata import version
 from multiprocessing.pool import ThreadPool
 from typing import Any
 from urllib.parse import quote_plus
@@ -21,7 +22,7 @@ from requests import PreparedRequest, Response
 from requests.adapters import HTTPAdapter
 from requests.exceptions import HTTPError
 
-import mopidy_soundcloud
+from mopidy_soundcloud import Extension
 
 logger = logging.getLogger(__name__)
 
@@ -57,9 +58,7 @@ def get_requests_session(proxy_config, user_agent, token, public=False):  # noqa
 def get_mopidy_requests_session(config, public=False):  # noqa: FBT002
     return get_requests_session(
         proxy_config=config["proxy"],
-        user_agent=(
-            f"{mopidy_soundcloud.Extension.dist_name}/{mopidy_soundcloud.__version__}"
-        ),
+        user_agent=f"{Extension.dist_name}/{version(Extension.dist_name)}",
         token=config["soundcloud"]["auth_token"],
         public=public,
     )
