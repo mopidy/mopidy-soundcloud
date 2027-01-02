@@ -3,18 +3,23 @@ from importlib.metadata import version
 from pathlib import Path
 from unittest import mock
 
+import httpx
 import vcr
 from mopidy.models import Track
 
 from mopidy_soundcloud import Extension
-from mopidy_soundcloud.soundcloud import SoundCloudClient, readable_url
+from mopidy_soundcloud.soundcloud import (
+    SoundCloudClient,
+    ThrottlingClient,
+    readable_url,
+)
 
 local_path = Path(__file__).parent.resolve()
 my_vcr = vcr.VCR(
     serializer="yaml",
     cassette_library_dir=str(local_path / "fixtures"),
     record_mode="once",
-    match_on=["uri", "method"],
+    match_on=["method", "scheme", "host", "port", "path", "query"],
     decode_compressed_response=True,
     filter_headers=["Authorization"],
 )
@@ -34,7 +39,30 @@ class ApiTest(unittest.TestCase):
 
     def test_public_client_no_token(self):
         token_key = "authorization"  # noqa: S105
-        assert token_key not in self.api.public_stream_client.headers._store
+        assert token_key not in self.api.public_stream_client.headers
+
+    def test_close_closes_both_clients(self):
+        self.api.close()
+
+        assert self.api.http_client.is_closed
+        assert self.api.public_stream_client.is_closed
+
+    def test_throttles_head_requests(self):
+        client = ThrottlingClient(
+            burst_length=3,
+            burst_window=1,
+            wait_window=10,
+            transport=httpx.MockTransport(lambda _: httpx.Response(302)),
+        )
+        url = "https://api.soundcloud.com/tracks/13158665/stream"
+
+        responses = [client.head(url) for _ in range(4)]
+
+        assert [r.status_code for r in responses] == [302, 302, 302, 429]
+        assert (
+            responses[-1].reason_phrase == "Client throttled to 3.0 requests per second"
+        )
+        assert client.get(url).status_code == 302
 
     def test_resolves_string(self):
         _id = self.api.parse_track_uri("soundcloud:song.38720262")
