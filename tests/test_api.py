@@ -1,11 +1,11 @@
 import unittest
+from importlib.metadata import version
 from pathlib import Path
 from unittest import mock
 
 import vcr
 from mopidy.models import Track
 
-import mopidy_soundcloud
 from mopidy_soundcloud import Extension
 from mopidy_soundcloud.soundcloud import SoundCloudClient, readable_url
 
@@ -29,7 +29,7 @@ class ApiTest(unittest.TestCase):
         self.api = SoundCloudClient({"soundcloud": config, "proxy": {}})
 
     def test_sets_user_agent(self):
-        agent = f"mopidy-soundcloud/{mopidy_soundcloud.__version__} Mopidy/"
+        agent = f"mopidy-soundcloud/{version('mopidy-soundcloud')} Mopidy/"
         assert agent in self.api.http_client.headers["user-agent"]
 
     def test_public_client_no_token(self):

@@ -1,16 +1,12 @@
 import pathlib
-from importlib.metadata import version
 
 from mopidy import config, ext
 from mopidy.exceptions import ExtensionError
-
-__version__ = version("mopidy-soundcloud")
 
 
 class Extension(ext.Extension):
     dist_name = "mopidy-soundcloud"
     ext_name = "soundcloud"
-    version = __version__
 
     def get_default_config(self) -> str:
         return config.read(pathlib.Path(__file__).parent / "ext.conf")
