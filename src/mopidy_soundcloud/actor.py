@@ -35,6 +35,10 @@ class SoundCloudBackend(pykka.ThreadingActor, backend.Backend):
         if username is not None:
             logger.info(f"Logged in to SoundCloud as {username!r}")
 
+    @override
+    def on_stop(self) -> None:
+        self.remote.close()
+
 
 class SoundCloudPlaybackProvider(backend.PlaybackProvider):
     backend: SoundCloudBackend

@@ -7,24 +7,23 @@ import string
 import time
 import unicodedata
 from collections.abc import Callable, Iterable
-from contextlib import closing
 from http import HTTPStatus
 from importlib.metadata import version
 from multiprocessing.pool import ThreadPool
-from typing import Any
+from typing import Any, override
 from urllib.parse import quote_plus
 
-import requests
+import httpx
 from bs4 import BeautifulSoup
 from mopidy import httpclient
 from mopidy.models import Album, Artist, Track
-from requests import PreparedRequest, Response
-from requests.adapters import HTTPAdapter
-from requests.exceptions import HTTPError
 
 from mopidy_soundcloud import Extension
 
 logger = logging.getLogger(__name__)
+
+# Seconds. Applies to each network operation, not to the full request.
+TIMEOUT = 5
 
 
 def safe_url(uri):
@@ -41,26 +40,27 @@ def get_user_url(user_id):
     return "me" if not user_id else f"users/{user_id}"
 
 
-def get_requests_session(proxy_config, user_agent, token, public=False):  # noqa: FBT002
-    proxy = httpclient.format_proxy(proxy_config)
-    full_user_agent = httpclient.format_user_agent(user_agent)
+def get_httpx_client(config):
+    user_agent = f"{Extension.dist_name}/{version(Extension.dist_name)}"
+    return ThrottlingClient(
+        burst_length=3,
+        burst_window=1,
+        wait_window=10,
+        proxy=httpclient.format_proxy(config["proxy"]),
+        headers={
+            "user-agent": httpclient.format_user_agent(user_agent),
+            "authorization": f"OAuth {config['soundcloud']['auth_token']}",
+        },
+        follow_redirects=True,
+        timeout=TIMEOUT,
+    )
 
-    session = requests.Session()
-    if proxy is not None:
-        session.proxies.update({"http": proxy, "https": proxy})
-    if not public:
-        session.headers.update({"user-agent": full_user_agent})
-        session.headers.update({"Authorization": f"OAuth {token}"})
 
-    return session
-
-
-def get_mopidy_requests_session(config, public=False):  # noqa: FBT002
-    return get_requests_session(
-        proxy_config=config["proxy"],
-        user_agent=f"{Extension.dist_name}/{version(Extension.dist_name)}",
-        token=config["soundcloud"]["auth_token"],
-        public=public,
+def get_public_httpx_client(config):
+    return httpx.Client(
+        proxy=httpclient.format_proxy(config["proxy"]),
+        follow_redirects=True,
+        timeout=TIMEOUT,
     )
 
 
@@ -104,9 +104,11 @@ class cache:  # noqa: N801
         return _memoized
 
 
-class ThrottlingHttpAdapter(HTTPAdapter):
-    def __init__(self, burst_length, burst_window, wait_window):
-        super().__init__()
+class ThrottlingClient(httpx.Client):
+    """HTTP client that limits the rate of HEAD requests."""
+
+    def __init__(self, *, burst_length, burst_window, wait_window, **kwargs):
+        super().__init__(**kwargs)
         self.max_hits = burst_length
         self.hits = 0
         self.rate = burst_length / burst_window
@@ -133,16 +135,16 @@ class ThrottlingHttpAdapter(HTTPAdapter):
         self.hits = 0
         return False
 
-    def send(self, request: PreparedRequest, *args: Any, **kwargs: Any) -> Response:
+    @override
+    def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
         if request.method == "HEAD" and self._is_too_many_requests():
-            resp = requests.Response()
-            resp.request = request
-            if request.url is not None:
-                resp.url = request.url
-            resp.status_code = 429
-            resp.reason = f"Client throttled to {self.rate:.1f} requests per second"
-            return resp
-        return super().send(request, *args, **kwargs)
+            reason = f"Client throttled to {self.rate:.1f} requests per second"
+            return httpx.Response(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                request=request,
+                extensions={"reason_phrase": reason.encode("ascii")},
+            )
+        return super().send(request, **kwargs)
 
 
 class SoundCloudClient:
@@ -151,11 +153,12 @@ class SoundCloudClient:
     def __init__(self, config):
         super().__init__()
         self.explore_songs = config["soundcloud"].get("explore_songs", 25)
-        self.http_client = get_mopidy_requests_session(config)
-        adapter = ThrottlingHttpAdapter(burst_length=3, burst_window=1, wait_window=10)
-        self.http_client.mount("https://api.soundcloud.com/", adapter)
+        self.http_client = get_httpx_client(config)
+        self.public_stream_client = get_public_httpx_client(config)
 
-        self.public_stream_client = get_mopidy_requests_session(config, public=True)
+    def close(self):
+        self.http_client.close()
+        self.public_stream_client.close()
 
     @property
     @cache()
@@ -241,8 +244,7 @@ class SoundCloudClient:
 
     def search(self, query):
         # https://developers.soundcloud.com/docs/api/reference#tracks
-        query = quote_plus(query.encode("utf-8"))
-        search_results = self._get(f"tracks?q={query}", limit=True)
+        search_results = self._get("tracks", params={"q": query}, limit=True)
         tracks = [self.parse_track(track, False) for track in search_results]  # noqa: FBT003
         return self.sanitize_tracks(tracks)
 
@@ -261,28 +263,32 @@ class SoundCloudClient:
         return self.sanitize_tracks(tracks)
 
     def resolve_url(self, uri):
-        return self.parse_results([self._get(f"resolve?url={uri}")])
+        return self.parse_results([self._get("resolve", params={"url": uri})])
 
-    def _get(self, url, limit=None):
-        url = f"https://api.soundcloud.com/{url}"
-        params = []
+    def _get(self, path, params=None, limit=None):
+        url = f"https://api.soundcloud.com/{path}"
+        params = dict(params or {})
         if limit:
-            params.insert(0, ("limit", self.explore_songs))
+            params["limit"] = self.explore_songs
         try:
-            with closing(self.http_client.get(url, params=params)) as res:
-                logger.debug(f"Requested {res.url}")
-                res.raise_for_status()
-                return res.json()
-        except Exception as e:  # noqa: BLE001
+            res = self.http_client.get(url, params=params)
+            logger.debug(f"Requested {res.url}")
+            res.raise_for_status()
+        except httpx.HTTPError as e:
             if (
-                isinstance(e, HTTPError)
-                and e.response is not None
+                isinstance(e, httpx.HTTPStatusError)
                 and e.response.status_code == HTTPStatus.UNAUTHORIZED
             ):
                 logger.error('Invalid "auth_token" used for SoundCloud authentication!')  # noqa: TRY400
             else:
                 logger.error(f"SoundCloud API request failed: {e}")  # noqa: TRY400
-        return {}
+            return {}
+
+        try:
+            return res.json()
+        except ValueError as e:
+            logger.error(f"SoundCloud API returned invalid JSON: {e}")  # noqa: TRY400
+            return {}
 
     def sanitize_tracks(self, tracks: Iterable[Track | None]) -> tuple[Track, ...]:
         return tuple(t for t in tracks if t is not None)
@@ -352,8 +358,25 @@ class SoundCloudClient:
         logger.warning("Failed to update SoundCloud public client id")
 
     def _get_public_stream(self, progr_stream):
-        params = [("client_id", self.public_client_id)]
+        params = {"client_id": self.public_client_id}
         return self.public_stream_client.get(progr_stream, params=params)
+
+    def _get_public_stream_url(self, progr_stream):
+        try:
+            stream = self._get_public_stream(progr_stream)
+            if stream.status_code in [401, 403, 429]:
+                self._update_public_client_id()  # refresh public client id once
+                stream = self._get_public_stream(progr_stream)
+            stream.raise_for_status()
+        except httpx.HTTPError as e:
+            logger.debug(f"Public stream request failed: {e}")
+            return None
+
+        try:
+            return stream.json()["url"]
+        except (ValueError, KeyError, TypeError) as e:
+            logger.debug(f"Public stream response has no stream URL: {e!r}")
+            return None
 
     @staticmethod
     def parse_fail_reason(reason):
@@ -378,31 +401,22 @@ class SoundCloudClient:
                     break
 
             if progressive_urls.get("stream"):
-                stream = self._get_public_stream(progressive_urls["stream"])
-                if stream.status_code in [401, 403, 429]:
-                    self._update_public_client_id()  # refresh public client id once
-                    stream = self._get_public_stream(progressive_urls["stream"])
-
-                try:
-                    return stream.json()["url"]
-                except Exception as e:  # noqa: BLE001
-                    logger.info(
-                        "Streaming of public song using public client id failed, "
-                        "trying with standard app client id.."
-                    )
-                    logger.debug(
-                        f"Caught public client id stream fail:\n{e!s}"
-                        f"\n{self.parse_fail_reason(stream.reason)}"
-                    )
+                public_url = self._get_public_stream_url(progressive_urls["stream"])
+                if public_url is not None:
+                    return public_url
+                logger.info(
+                    "Streaming of public song using public client id failed, "
+                    "trying with standard app client id.."
+                )
 
         # ~quickly yields rate limit errors
-        req = self.http_client.head(stream_url)
+        req = self.http_client.head(stream_url, follow_redirects=False)
         if req.status_code == HTTPStatus.FOUND:
             return req.headers.get("Location", None)
         if req.status_code == HTTPStatus.TOO_MANY_REQUESTS:
             logger.warning(
                 "SoundCloud daily rate limit exceeded "
-                f"{self.parse_fail_reason(req.reason)}"
+                f"{self.parse_fail_reason(req.reason_phrase)}"
             )
             if progressive_urls.get("preview"):
                 logger.info("Playing public preview stream")
